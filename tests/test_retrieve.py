@@ -1,0 +1,186 @@
+import contextlib
+import csv
+import io
+import json
+from pathlib import Path
+import sqlite3
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from fixtures import ARTICLES, FakeEmbedder
+from pocketpedia.build import build_articles, lead
+from pocketpedia.retrieve import Embedder, EmbeddingError, Retriever, title_hit, variant_params
+
+
+class RetrievalTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.temp = tempfile.TemporaryDirectory()
+        cls.home = Path(cls.temp.name)
+        with contextlib.redirect_stderr(io.StringIO()):
+            cls.stats = build_articles(ARTICLES, cls.home / "index")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.temp.cleanup()
+
+    def setUp(self):
+        self.emb = FakeEmbedder()
+        self.r = Retriever(self.home / "index", embedder=self.emb)
+        self.addCleanup(self.r.close)
+
+    def test_build_schema_and_full_text_roundtrip(self):
+        self.assertEqual(self.stats["docs"], 20)
+        schema = self.r.db.execute("SELECT sql FROM sqlite_master WHERE name='fts'").fetchone()[0]
+        self.assertIn("content=''", schema)
+        self.assertIn("porter unicode61 remove_diacritics 2", schema)
+        for _, title, text in ARTICLES:
+            with self.subTest(title=title):
+                self.assertEqual(self.r.read(title, max_chars=None)["text"], text)
+                self.assertEqual(self.r.lookup(title)["lead"], lead(text))
+
+    def test_build_refuses_existing_index(self):
+        with self.assertRaises(FileExistsError):
+            build_articles(ARTICLES, self.home / "index")
+        self.assertEqual(self.r.db.execute("SELECT count(*) FROM docs").fetchone()[0], 20)
+
+    def test_v1_boost_and_k(self):
+        result = self.r.search("Who directed Pixels?", retrieval="v1")
+        self.assertEqual(result[0], ("Pixels", lead(ARTICLES[0][2])))
+        self.assertEqual(len(result), 5)
+        self.assertEqual(self.r.search("Who directed Pixels?", 1, "v1"), result[:1])
+        self.assertEqual(self.emb.calls, [])
+
+    def test_no_results_and_stopwords(self):
+        self.assertEqual(self.r.search("zzzxxyy", retrieval="v1"), [])
+        self.assertEqual(self.r.search("who is the", retrieval="v1"), [])
+
+    def test_possessive_title_and_case(self):
+        self.assertEqual(title_hit(self.r.db, "Where is Mira Vale’s birthplace?"), 8)
+        self.assertEqual(self.r.lookup("cAFÉ LUMEN")["title"], "Café Lumen")
+
+    def test_read_paging(self):
+        full = ARTICLES[9][2]
+        first = self.r.read("café lumen", 23)
+        second = self.r.read("Café Lumen", 23, first["next_offset"])
+        self.assertEqual(first["text"] + second["text"], full[:46])
+        self.assertEqual(first["total_chars"], len(full))
+        self.assertIsNone(self.r.read("Café Lumen", offset=len(full))["next_offset"])
+        self.assertEqual(self.r.read("Café Lumen", offset=len(full) + 10)["text"], "")
+
+    def test_missing_article(self):
+        self.assertIsNone(self.r.lookup("Unknown"))
+        with self.assertRaisesRegex(LookupError, "Article not found"):
+            self.r.read("Unknown")
+
+    def test_v2_fake_embedding_reranks_articles_and_passages(self):
+        result = self.r.search("Who directed Pixels?", retrieval="v2")
+        self.assertNotEqual(result[0][0], "Pixels")
+        film = next(text for title, text in result if title == "Pixels (2015 film)")
+        self.assertIn("Ada Quartz directed Pixels", film)
+        self.assertEqual(
+            [prefix for _, prefix in self.emb.calls], ["search_query: ", "search_document: "] * 2
+        )
+
+    def test_v2_frozen_golden_passages(self):
+        expected = json.loads(Path(__file__).with_name("v2_expected.json").read_text())
+        for question, passages in expected.items():
+            with self.subTest(question=question):
+                actual = self.r.search(question, retrieval="v2")
+                self.assertEqual([list(p) for p in actual], passages)
+
+    def test_fallback_warns_once_and_keeps_v1_results(self):
+        expected = self.r.search("Who directed Pixels?", retrieval="v1")
+        with patch.object(self.emb, "embed", side_effect=EmbeddingError("offline")) as embed:
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr):
+                first = self.r.search("Who directed Pixels?")
+                second = self.r.search("Who directed Pixels?")
+        self.assertEqual(first, expected)
+        self.assertEqual(second, expected)
+        self.assertEqual(stderr.getvalue().count("falling back to v1"), 1)
+        self.assertEqual(embed.call_count, 1)
+
+    def test_strict_benchmark_retrieval_does_not_fallback(self):
+        with patch.object(self.emb, "embed", side_effect=EmbeddingError("offline")):
+            with self.assertRaises(EmbeddingError):
+                self.r.retrieve("Who directed Pixels?", variant_params("v2"), 1)
+
+    def test_read_only_operations_do_not_create_cache(self):
+        with Retriever(self.home / "index") as r:
+            r.search("Pixels", retrieval="v1")
+            r.read("Pixels")
+            r.lookup("Pixels")
+        self.assertFalse((self.home / "embcache.sqlite").exists())
+        with self.assertRaises(sqlite3.OperationalError):
+            self.r.db.execute("DELETE FROM docs")
+
+    def test_invalid_arguments(self):
+        for args in [("",), ("Pixels", 0), ("Pixels", True), ("Pixels", 101), ("Pixels", 5, "v3")]:
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                self.r.search(*args)
+        for kwargs in ({"offset": -1}, {"offset": True}, {"max_chars": 0}):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                self.r.read("Pixels", **kwargs)
+
+
+class EmbeddingTests(unittest.TestCase):
+    def test_cache_reuse_normalisation_and_model_isolation(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "cache.sqlite"
+            with patch("pocketpedia.retrieve.request_embeddings", return_value=[[3, 4]]) as request:
+                first = Embedder(path)
+                try:
+                    v = first.embed(["Pixels"], "search_query: ")[0]
+                    self.assertAlmostEqual(v[0], 0.6)
+                    self.assertAlmostEqual(v[1], 0.8)
+                finally:
+                    first.close()
+                second = Embedder(path)
+                try:
+                    self.assertEqual(second.embed(["Pixels"], "search_query: ")[0], v)
+                    self.assertEqual(request.call_count, 1)
+                finally:
+                    second.close()
+                other = Embedder(path, model="another-model")
+                try:
+                    other.embed(["Pixels"], "search_query: ")
+                    self.assertEqual(request.call_count, 2)
+                finally:
+                    other.close()
+
+
+class RealIndexParityTests(unittest.TestCase):
+    def test_twenty_dev_questions_match_stored_boosted_passages(self):
+        repo = Path(__file__).resolve().parents[1]
+        root = next(
+            (
+                repo / name
+                for name in ("bench",)
+                if (repo / name / "data/index/index.sqlite").is_file()
+            ),
+            None,
+        )
+        if root is None:
+            self.skipTest("optional existing Wikipedia index is absent")
+        data = root / "data"
+        if not (data / "popqa_retrieval.json").is_file() or not (data / "popqa/test.tsv").is_file():
+            self.skipTest("optional stored PopQA retrieval/questions are absent")
+        stored = json.loads((data / "popqa_retrieval.json").read_text())
+        ids = json.loads((root / "popqa_sample_ids.json").read_text())[:20]
+        csv.field_size_limit(10**8)
+        with (data / "popqa/test.tsv").open(encoding="utf-8", newline="") as source:
+            questions = {
+                row["id"]: row["question"] for row in csv.DictReader(source, delimiter="\t")
+            }
+        with Retriever(data / "index") as r:
+            for doc_id in ids:
+                with self.subTest(question=questions[doc_id]):
+                    actual = r.search(questions[doc_id], retrieval="v1")
+                    # The original spike stores ordered document IDs, not passage text.
+                    expected = [r.lead(article_id) for article_id in stored[doc_id]["boosted"]]
+                    self.assertEqual(actual, expected)
+                    self.assertEqual(
+                        [title for title, _ in actual], stored[doc_id]["boosted_titles"]
+                    )

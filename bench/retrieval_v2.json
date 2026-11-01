@@ -1,0 +1,30 @@
+{
+  "name": "v2",
+  "description": "Article-then-passage with embedding re-ranks (dev variant 'aep'). Candidate articles = exact-title question span, up to 30 'Span (...)' pages (longest first), BM25 top-30 leads; articles re-ranked by nomic embedding of their lead, best 5 kept; their full text (first 8000 words) split into 120-200-word passages, top-30 by BM25 against the question, re-ranked by nomic embedding, top 5 returned.",
+  "frozen_on": "dev (popqa_sample_ids.json), 2026-10-31",
+  "embedding_model": "text-embedding-nomic-embed-text-v1.5",
+  "prefixes": {
+    "query": "search_query: ",
+    "document": "search_document: "
+  },
+  "k": 5,
+  "params": {
+    "kind": "passage",
+    "boost": true,
+    "n_cand": 30,
+    "disambig": 30,
+    "words": [
+      120,
+      200
+    ],
+    "stop": "basic",
+    "rank": "embed",
+    "pool": 30,
+    "rrf_k": 60,
+    "max_words": 8000,
+    "prior": 0.0,
+    "per_article": 5,
+    "art_rank": "embed",
+    "n_art": 5
+  }
+}

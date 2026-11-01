@@ -1,0 +1,15 @@
+# Downloaded corpora, indexes, caches and run outputs
+data/
+**/data/
+**/cache/
+*.sqlite
+*.sqlite-*
+*.db
+*.parquet
+*.zim
+__pycache__/
+.venv/
+*.log
+dist/
+*.egg-info/
+.ruff_cache/

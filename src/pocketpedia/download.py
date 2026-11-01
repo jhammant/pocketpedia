@@ -1,0 +1,85 @@
+"""Resumable downloads of the 41 English Wikipedia 20231101 parquet shards."""
+
+from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPException
+from pathlib import Path
+import re
+import sys
+import time
+import urllib.error
+import urllib.request
+
+BASE = "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.en"
+SHARDS = 41
+CHUNK = 1024 * 1024
+
+
+def download_shard(directory, number, retries=5):
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    name = f"train-{number:05d}-of-{SHARDS:05d}.parquet"
+    dest = directory / name
+    part = directory / (name + ".part")
+    # Only an atomically renamed .part file is considered complete.
+    if dest.is_file():
+        print(f"{name}: already present", file=sys.stderr, flush=True)
+        return dest
+    for attempt in range(retries + 1):
+        offset = part.stat().st_size if part.exists() else 0
+        headers = {"Range": f"bytes={offset}-"} if offset else {}
+        req = urllib.request.Request(f"{BASE}/{name}", headers=headers)
+        try:
+            try:
+                response = urllib.request.urlopen(req, timeout=60)
+            except urllib.error.HTTPError as exc:
+                total = re.fullmatch(r"bytes \*/(\d+)", exc.headers.get("Content-Range", ""))
+                if exc.code == 416 and total and offset > 0 and int(total[1]) == offset:
+                    exc.close()
+                    part.rename(dest)
+                    return dest
+                exc.close()
+                raise
+            with response as resp:
+                if resp.status == 206:
+                    span = re.fullmatch(
+                        r"bytes (\d+)-(\d+)/(\d+)", resp.headers.get("Content-Range", "")
+                    )
+                    if not span or int(span[1]) != offset or int(span[2]) + 1 != int(span[3]):
+                        raise OSError("Server returned an unexpected byte range")
+                    total, mode = int(span[3]), "ab"
+                elif resp.status == 200:
+                    # A server may ignore Range. Restart instead of appending a second copy.
+                    offset, mode = 0, "wb"
+                    length = resp.headers.get("Content-Length")
+                    total = int(length) if length is not None else None
+                else:
+                    raise OSError(f"Unexpected HTTP status {resp.status}")
+                received, last = offset, time.monotonic()
+                print(f"{name}: starting at {offset / 1e6:.1f} MB", file=sys.stderr, flush=True)
+                with part.open(mode) as output:
+                    while chunk := resp.read(CHUNK):
+                        output.write(chunk)
+                        received += len(chunk)
+                        if time.monotonic() - last >= 2:
+                            size = f" / {total / 1e6:.1f}" if total is not None else ""
+                            print(
+                                f"{name}: {received / 1e6:.1f}{size} MB",
+                                file=sys.stderr,
+                                flush=True,
+                            )
+                            last = time.monotonic()
+                if total is not None and received != total:
+                    raise OSError(f"Incomplete shard: received {received} of {total} bytes")
+            part.rename(dest)
+            print(f"{name}: done ({received / 1e6:.1f} MB)", file=sys.stderr, flush=True)
+            return dest
+        except (OSError, HTTPException) as exc:
+            if attempt == retries:
+                raise OSError(f"Download failed for {name}: {exc}") from exc
+            print(f"{name}: retry {attempt + 1}/{retries}", file=sys.stderr, flush=True)
+            time.sleep(min(2**attempt, 30))
+
+
+def download(directory):
+    with ThreadPoolExecutor(max_workers=3) as executor:
+        return list(executor.map(lambda n: download_shard(directory, n), range(SHARDS)))

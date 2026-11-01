@@ -1,0 +1,32 @@
+[build-system]
+requires = ["hatchling==1.27.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "pocketpedia"
+version = "0.1.0"
+description = "Offline English Wikipedia for LLMs"
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT"
+authors = [{name = "Jon Hammant"}]
+dependencies = ['zstandard==0.25.0; python_version < "3.14"']
+
+[project.optional-dependencies]
+build = ["pyarrow==23.0.1"]
+
+[project.scripts]
+pocketpedia = "pocketpedia.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/pocketpedia"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/src", "/tests", "/bench", "/README.md", "/LICENSE", "/BENCHMARK_PLAN.md"]
+exclude = ["/bench/data", "**/__pycache__"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 100
+extend-exclude = ["bench"]
+
