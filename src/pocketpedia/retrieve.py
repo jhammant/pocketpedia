@@ -325,6 +325,10 @@ class Retriever:
         self._fallback = False
 
     @property
+    def retrieval(self):
+        return "v1" if self._fallback else "v2"
+
+    @property
     def emb(self):
         # v1/read/lookup never create or change the embedding cache.
         if self._emb is None:

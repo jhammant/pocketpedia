@@ -107,7 +107,14 @@ class Server:
                 self.retriever = Retriever(self.index_dir, **self.options)
             if name == "wikipedia_search":
                 passages = self.retriever.search(arguments["query"], arguments.get("k", 5))
-                output = {"passages": [{"title": t, "text": x} for t, x in passages]}
+                output = {
+                    "passages": [{"title": t, "text": x} for t, x in passages],
+                    "retrieval": self.retriever.retrieval,
+                }
+                if self.retriever.retrieval == "v1":
+                    output["warning"] = (
+                        "v2 embeddings are unavailable; these passages use lower-recall v1 retrieval."
+                    )
             elif name == "wikipedia_read":
                 output = self.retriever.read(
                     arguments["title"],

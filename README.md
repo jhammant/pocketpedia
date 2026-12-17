@@ -115,7 +115,8 @@ does not make a healthy index fail its check.
 The stdlib server uses newline-delimited JSON-RPC over stdio, protocol version
 `2025-06-18`. Diagnostics go to stderr. It provides:
 
-- `wikipedia_search(query, k=5)`: titled passages with v2 and the warned v1 fallback.
+- `wikipedia_search(query, k=5)`: titled passages and the active `retrieval` mode;
+  the v1 fallback also includes a `warning` in structured and textual content.
 - `wikipedia_read(title, max_chars=20000, offset=0)`: full-text paging, with
   `total_chars` and `next_offset`. Offsets count characters; `null` means the end.
 - `wikipedia_lookup(title)`: existence, canonical title and lead. Exact case wins; a

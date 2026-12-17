@@ -242,6 +242,8 @@ class MCPTests(unittest.TestCase):
             search = replies[2]["result"]
             self.assertFalse(search["isError"])
             self.assertEqual(len(search["structuredContent"]["passages"]), 2)
+            self.assertEqual(search["structuredContent"]["retrieval"], "v1")
+            self.assertIn("lower-recall v1", search["structuredContent"]["warning"])
             self.assertEqual(json.loads(search["content"][0]["text"]), search["structuredContent"])
             self.assertEqual(
                 replies[3]["result"]["structuredContent"]["text"], ARTICLES[9][2][7:19]
