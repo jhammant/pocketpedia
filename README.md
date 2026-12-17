@@ -61,7 +61,9 @@ Downloads run three shards at a time. Re-running resumes `.part` files and skips
 completed shards. Expected byte sizes and SHA-256 hashes are checked before a
 `.part` file can become a completed shard. Use an empty download directory when switching from the old
 shell downloader, which did not distinguish partial from complete files.
-`build` refuses to overwrite an existing index; choose a new `--out` to rebuild.
+`build` requires all 41 standard shard names and refuses to overwrite an existing
+index; choose a new `--out` to rebuild. Use `build --allow-partial` only for an
+intentionally partial or custom corpus. `doctor` reports the recorded corpus status.
 
 Data defaults to `~/.pocketpedia`. `--data-dir` overrides `$POCKETPEDIA_HOME`,
 which overrides that default. Options work before or after the command.

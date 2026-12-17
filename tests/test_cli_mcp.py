@@ -74,6 +74,17 @@ class CLITests(unittest.TestCase):
         self.assertIn("Embeddings: unavailable", stdout)
         self.assertIn("bytes", stdout)
 
+    def test_doctor_rejects_index_without_corpus_manifest(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_articles(ARTICLES, home / "index")
+            (home / "index/build_stats.json").write_text("{}\n")
+            with patch("pocketpedia.cli.request_embeddings", side_effect=EmbeddingError("offline")):
+                code, stdout, stderr = self.run_cli("doctor", "--data-dir", temp)
+            self.assertEqual(code, 1, stderr)
+            self.assertIn("Corpus: UNKNOWN", stdout)
+
     def test_missing_index_is_actionable(self):
         code, stdout, stderr = self.run_cli(
             "search", "Pixels", "--data-dir", str(self.home / "missing")
@@ -135,8 +146,21 @@ class CLITests(unittest.TestCase):
             code, output, stderr = self.run_cli(
                 "build", "--parquet", str(source), "--out", str(directory / "index")
             )
+            self.assertEqual(code, 1)
+            self.assertIn("--allow-partial", stderr)
+            code, output, stderr = self.run_cli(
+                "build",
+                "--parquet",
+                str(source),
+                "--out",
+                str(directory / "index"),
+                "--allow-partial",
+            )
             self.assertEqual(code, 0, stderr)
             self.assertIn("Built 20 articles", output)
+            stats = json.loads((directory / "index/build_stats.json").read_text())
+            self.assertTrue(stats["corpus"]["partial"])
+            self.assertEqual(stats["corpus"]["shards"], ["fixture.parquet"])
             code, output, stderr = self.run_cli(
                 "search", "Pixels", "--retrieval", "v1", "--data-dir", temp
             )
