@@ -144,9 +144,14 @@ def split_passages(text, lo, hi, max_words):
         w = para.split()
         if not w:
             continue
-        seen += len(w)
-        if seen > max_words:
+        remaining = max_words - seen
+        if remaining <= 0:
             break
+        truncated = len(w) > remaining
+        if truncated:
+            w = w[:remaining]
+            para = " ".join(w)
+        seen += len(w)
         if len(w) > hi:
             flush()
             out += [" ".join(w[j : j + win]) for j in range(0, len(w), win)]
@@ -157,6 +162,8 @@ def split_passages(text, lo, hi, max_words):
             n += len(w)
             if n >= lo:
                 flush()
+        if truncated:
+            break
     flush()
     return out
 

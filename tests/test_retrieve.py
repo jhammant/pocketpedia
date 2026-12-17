@@ -10,7 +10,14 @@ from unittest.mock import patch
 
 from fixtures import ARTICLES, FakeEmbedder
 from pocketpedia.build import build_articles, lead
-from pocketpedia.retrieve import Embedder, EmbeddingError, Retriever, title_hit, variant_params
+from pocketpedia.retrieve import (
+    Embedder,
+    EmbeddingError,
+    Retriever,
+    split_passages,
+    title_hit,
+    variant_params,
+)
 
 
 class RetrievalTests(unittest.TestCase):
@@ -109,6 +116,13 @@ class RetrievalTests(unittest.TestCase):
                 self.assertEqual(r.read("ALGOL")["text"], "A language.")
                 self.assertEqual(r.read("Algol")["text"], "A star.")
                 self.assertIsNone(r.lookup("algol"))
+
+    def test_passage_window_keeps_boundary_paragraph_words(self):
+        first = " ".join(f"lead{i}" for i in range(7990))
+        second = " ".join(f"boundary{i}" for i in range(20))
+        passages = split_passages(first + "\n" + second, 120, 200, 8000)
+        self.assertEqual(sum(len(passage.split()) for passage in passages), 8000)
+        self.assertEqual(passages[-1].split(), [f"boundary{i}" for i in range(10)])
 
     def test_v2_fake_embedding_reranks_articles_and_passages(self):
         result = self.r.search("Who directed Pixels?", retrieval="v2")
