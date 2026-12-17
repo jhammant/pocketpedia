@@ -58,7 +58,8 @@ caches (the benchmark directory reached about 26 GB). Build time depends on your
 CPU and disk. No Wikipedia text or index is shipped with this package.
 
 Downloads run three shards at a time. Re-running resumes `.part` files and skips
-completed shards. Use an empty download directory when switching from the old
+completed shards. Expected byte sizes and SHA-256 hashes are checked before a
+`.part` file can become a completed shard. Use an empty download directory when switching from the old
 shell downloader, which did not distinguish partial from complete files.
 `build` refuses to overwrite an existing index; choose a new `--out` to rebuild.
 

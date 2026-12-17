@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 from pathlib import Path
 import tempfile
@@ -23,6 +24,10 @@ class DownloadTests(unittest.TestCase):
         self.directory = Path(temp.name)
         self.dest = self.directory / "train-00000-of-00041.parquet"
         self.part = self.dest.with_suffix(".parquet.part")
+        manifest = {self.dest.name: {"size": 6, "sha256": hashlib.sha256(b"abcdef").hexdigest()}}
+        patcher = patch("pocketpedia.download.SHARD_MANIFEST", manifest)
+        patcher.start()
+        self.addCleanup(patcher.stop)
         stderr = contextlib.redirect_stderr(io.StringIO())
         stderr.__enter__()
         self.addCleanup(stderr.__exit__, None, None, None)
@@ -64,6 +69,23 @@ class DownloadTests(unittest.TestCase):
             with self.assertRaisesRegex(OSError, "Incomplete shard"):
                 download_shard(self.directory, 0, retries=0)
         self.assertEqual(self.part.read_bytes(), b"abc")
+        self.assertFalse(self.dest.exists())
+
+    def test_truncated_response_without_length_remains_partial(self):
+        with patch(
+            "pocketpedia.download.urllib.request.urlopen",
+            return_value=response(b"abc", headers={}),
+        ):
+            with self.assertRaisesRegex(OSError, "Incomplete shard"):
+                download_shard(self.directory, 0, retries=0)
+        self.assertEqual(self.part.read_bytes(), b"abc")
+        self.assertFalse(self.dest.exists())
+
+    def test_checksum_mismatch_remains_partial(self):
+        with patch("pocketpedia.download.urllib.request.urlopen", return_value=response(b"abcdeX")):
+            with self.assertRaisesRegex(OSError, "Checksum mismatch"):
+                download_shard(self.directory, 0, retries=0)
+        self.assertEqual(self.part.read_bytes(), b"abcdeX")
         self.assertFalse(self.dest.exists())
 
     def test_retry_resumes_partial_response(self):

@@ -1,7 +1,10 @@
 """Resumable downloads of the 41 English Wikipedia 20231101 parquet shards."""
 
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 from http.client import HTTPException
+from importlib.resources import files
+import json
 from pathlib import Path
 import re
 import sys
@@ -10,8 +13,24 @@ import urllib.error
 import urllib.request
 
 BASE = "https://huggingface.co/datasets/wikimedia/wikipedia/resolve/main/20231101.en"
-SHARDS = 41
+SHARD_MANIFEST = json.loads(files("pocketpedia").joinpath("shard_manifest.json").read_text())[
+    "shards"
+]
+SHARDS = len(SHARD_MANIFEST)
 CHUNK = 1024 * 1024
+
+
+def verify_shard(path, name):
+    expected = SHARD_MANIFEST[name]
+    size = path.stat().st_size
+    if size != expected["size"]:
+        raise OSError(f"Incomplete shard: expected {expected['size']} bytes, got {size}")
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(CHUNK):
+            digest.update(chunk)
+    if digest.hexdigest() != expected["sha256"]:
+        raise OSError(f"Checksum mismatch for {name}; remove {path} and retry")
 
 
 def download_shard(directory, number, retries=5):
@@ -35,6 +54,7 @@ def download_shard(directory, number, retries=5):
                 total = re.fullmatch(r"bytes \*/(\d+)", exc.headers.get("Content-Range", ""))
                 if exc.code == 416 and total and offset > 0 and int(total[1]) == offset:
                     exc.close()
+                    verify_shard(part, name)
                     part.rename(dest)
                     return dest
                 exc.close()
@@ -70,6 +90,7 @@ def download_shard(directory, number, retries=5):
                             last = time.monotonic()
                 if total is not None and received != total:
                     raise OSError(f"Incomplete shard: received {received} of {total} bytes")
+            verify_shard(part, name)
             part.rename(dest)
             print(f"{name}: done ({received / 1e6:.1f} MB)", file=sys.stderr, flush=True)
             return dest
