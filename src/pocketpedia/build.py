@@ -13,7 +13,9 @@ from . import _zstd as zstd
 LEAD_CHARS = 1500
 SCHEMA = """
 CREATE TABLE docs(id INTEGER PRIMARY KEY, title TEXT, lead TEXT);
-CREATE TABLE titles(title_lc TEXT PRIMARY KEY, id INTEGER) WITHOUT ROWID;
+CREATE TABLE titles(title TEXT, title_lc TEXT, id INTEGER,
+    PRIMARY KEY(title_lc, id)) WITHOUT ROWID;
+CREATE INDEX titles_exact ON titles(title);
 CREATE VIRTUAL TABLE fts USING fts5(title, lead, content='',
     tokenize='porter unicode61 remove_diacritics 2');
 """
@@ -47,8 +49,8 @@ def _build(batches, out):
                 leads = [(int(i), title, lead(text)) for i, title, text in rows]
                 idx.executemany("INSERT OR IGNORE INTO docs VALUES(?,?,?)", leads)
                 idx.executemany(
-                    "INSERT OR IGNORE INTO titles VALUES(?,?)",
-                    [(title.lower(), i) for i, title, _ in leads],
+                    "INSERT OR IGNORE INTO titles VALUES(?,?,?)",
+                    [(title, title.lower(), i) for i, title, _ in leads],
                 )
                 idx.executemany("INSERT INTO fts(rowid,title,lead) VALUES(?,?,?)", leads)
                 full.executemany(

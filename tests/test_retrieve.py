@@ -74,6 +74,42 @@ class RetrievalTests(unittest.TestCase):
         with self.assertRaisesRegex(LookupError, "Article not found"):
             self.r.read("Unknown")
 
+    def test_case_colliding_titles_preserve_exact_articles(self):
+        articles = [
+            (1, "ALGOL", "ALGOL is a programming language."),
+            (2, "Algol", "Algol is a star."),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_articles(articles, Path(temp) / "index")
+            with Retriever(Path(temp) / "index", embedder=self.emb) as r:
+                self.assertEqual(r.db.execute("SELECT count(*) FROM titles").fetchone()[0], 2)
+                self.assertEqual(r.read("ALGOL")["text"], articles[0][2])
+                self.assertEqual(r.read("Algol")["text"], articles[1][2])
+                self.assertEqual(r.lookup("ALGOL")["title"], "ALGOL")
+                self.assertIsNone(r.lookup("algol"))
+                with self.assertRaisesRegex(LookupError, "Article not found"):
+                    r.read("algol")
+                result = r.search("ALGOL programming language", retrieval="v1")
+                self.assertEqual(result[0][0], "ALGOL")
+
+    def test_legacy_index_resolves_retained_case_collision(self):
+        articles = [(1, "ALGOL", "A language."), (2, "Algol", "A star.")]
+        with tempfile.TemporaryDirectory() as temp:
+            index = Path(temp) / "index"
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_articles(articles, index)
+            with sqlite3.connect(index / "index.sqlite") as db:
+                db.execute("DROP TABLE titles")
+                db.execute("CREATE TABLE titles(title_lc TEXT PRIMARY KEY, id INTEGER)")
+                db.execute(
+                    "INSERT INTO titles SELECT lower(title), min(id) FROM docs GROUP BY lower(title)"
+                )
+            with Retriever(index, embedder=self.emb) as r:
+                self.assertEqual(r.read("ALGOL")["text"], "A language.")
+                self.assertEqual(r.read("Algol")["text"], "A star.")
+                self.assertIsNone(r.lookup("algol"))
+
     def test_v2_fake_embedding_reranks_articles_and_passages(self):
         result = self.r.search("Who directed Pixels?", retrieval="v2")
         self.assertNotEqual(result[0][0], "Pixels")

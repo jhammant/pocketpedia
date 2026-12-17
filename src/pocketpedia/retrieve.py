@@ -51,8 +51,26 @@ def bm25(db, question, k):
     ]
 
 
+def title_id(db, title):
+    try:
+        row = db.execute("SELECT id FROM titles WHERE title=?", (title,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such column" not in str(exc):
+            raise
+        rows = db.execute("SELECT id, title FROM docs").fetchall()
+        exact = [doc_id for doc_id, candidate in rows if candidate == title]
+        if exact:
+            return exact[0]
+        folded = [doc_id for doc_id, candidate in rows if candidate.lower() == title.lower()]
+        return folded[0] if len(folded) == 1 else None
+    if row:
+        return row[0]
+    rows = db.execute("SELECT id FROM titles WHERE title_lc=? LIMIT 2", (title.lower(),)).fetchall()
+    return rows[0][0] if len(rows) == 1 else None
+
+
 def title_hit(db, question):
-    """Longest contiguous word span of the question that exactly equals an article title (lowercased)."""
+    """Resolve the longest title span, preferring exact case and rejecting ambiguous case folds."""
     w = [x.strip('.,?!:;"()') for x in re.sub(r"['\u2019]s\b", "", question).split()]
     w = [x for x in w if x]
     for n in range(min(8, len(w)), 0, -1):
@@ -60,11 +78,9 @@ def title_hit(db, question):
             span = w[i : i + n]
             if all(x.lower() in STOP for x in span):
                 continue
-            r = db.execute(
-                "SELECT id FROM titles WHERE title_lc=?", (" ".join(span).lower(),)
-            ).fetchone()
-            if r:
-                return r[0]
+            hit = title_id(db, " ".join(span))
+            if hit is not None:
+                return hit
     return None
 
 
@@ -335,8 +351,7 @@ class Retriever:
 
     def _title_id(self, title):
         nonempty_text(title, "title")
-        row = self.db.execute("SELECT id FROM titles WHERE title_lc=?", (title.lower(),)).fetchone()
-        return row[0] if row else None
+        return title_id(self.db, title)
 
     def lookup(self, title):
         doc_id = self._title_id(title)
