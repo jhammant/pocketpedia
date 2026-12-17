@@ -13,7 +13,9 @@ from pocketpedia.retrieve import (
     words, bm25_query, bm25, title_hit, disambig_ids, split_passages,
     stem, toks, bm25_rank, ranks, variant_params,
 )
-from concurrent.futures import ThreadPoolExecutor
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, HERE)
+from runner import run_jobs
 
 csv.field_size_limit(10**8)
 N_PER_Q, SEED = 60, 20260101
@@ -104,10 +106,14 @@ def run(rows, ids, ret_path, model, out_dir, conds):
             return {"id": i, "answer": ans, "latency": lat, "reasoning_field": had_reasoning, "finish": fin}
         todo = [i for i in ids if i not in done]
         ctx = {i: None if cond == "closed" else [tuple(p) for p in ret[i]["v"][variant]["passages"]] for i in todo}
-        with ThreadPoolExecutor(4) as ex, open(path, "a") as f:
-            for n, rec in enumerate(ex.map(job, todo)):
+        with open(path, "a") as f:
+            n = 0
+            def save(rec):
+                nonlocal n
                 f.write(json.dumps(rec) + "\n"); f.flush()
                 if n % 25 == 0: print(model, cond, n, "/", len(todo), flush=True)
+                n += 1
+            run_jobs(todo, job, save)
 
 # ---------- scoring / report ----------
 def norm(s): return s.lower()

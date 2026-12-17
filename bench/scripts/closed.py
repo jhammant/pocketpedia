@@ -4,10 +4,10 @@
   closed.py report <out_json>
 Resumable: one jsonl per arm and benchmark in data/closed_runs/, finished ids are skipped."""
 import json, os, re, subprocess, sys, time, unicodedata, urllib.request
-from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import popqa, simpleqa
+from runner import run_jobs
 from simpleqa_grader_template import GRADER_TEMPLATE
 
 RUNS = f"{ROOT}/data/closed_runs"
@@ -62,10 +62,14 @@ def run(arm, bench, subset=None):
     def job(i):
         a, lat, fin, rc, usage = ask(arm, SYS[bench], qs[i])
         return {"id": i, "answer": a, "latency": lat, "finish": fin, "reasoning_chars": rc, "usage": usage}
-    with ThreadPoolExecutor(4) as ex, open(path, "a") as f:
-        for n, rec in enumerate(ex.map(job, todo)):
+    with open(path, "a") as f:
+        n = 0
+        def save(rec):
+            nonlocal n
             f.write(json.dumps(rec) + "\n"); f.flush()
             if n % 25 == 0: print(arm, bench, n, "/", len(todo), flush=True)
+            n += 1
+        run_jobs(todo, job, save)
 
 # ---------- SimpleQA grading ----------
 def grade(grader):
@@ -85,11 +89,15 @@ def grade(grader):
                 if text: break
             m = re.search(r"(A|B|C)", text)  # the official parse; the official default for no match is C
             return {"id": r["id"], "answer": r["answer"], "grade": m.group(0) if m else "C", "unparsed": m is None, "raw": text[:200], "finish": d["choices"][0]["finish_reason"]}
-        with ThreadPoolExecutor(4) as ex, open(gpath, "a") as f:
-            for n, g in enumerate(ex.map(job, todo)):
+        with open(gpath, "a") as f:
+            n = 0
+            def save(g):
+                nonlocal n
                 cache[(g["id"], g["answer"])] = g
                 f.write(json.dumps(g) + "\n"); f.flush()
                 if n % 50 == 0: print("grade", fn, n, "/", len(todo), flush=True)
+                n += 1
+            run_jobs(todo, job, save)
 
 # ---------- reports ----------
 def report(out):

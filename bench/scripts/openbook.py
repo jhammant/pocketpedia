@@ -6,10 +6,10 @@
 Reuses closed.ask (so each arm has exactly its closed-book settings) and popqa.messages (so the prompt is the spike's open-book prompt).
 Resumable: one jsonl per arm / benchmark / retrieval in data/open_runs/, finished ids are skipped."""
 import json, os, random, sys, unicodedata
-from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import closed, popqa
+from runner import run_jobs
 
 RUNS, OUT = f"{ROOT}/data/open_runs", f"{ROOT}/data/test_v2"
 SYS_OPEN = {b: s + " Use the passages if they help; if they do not contain the answer, answer from your own knowledge." for b, s in closed.SYS.items()}
@@ -43,10 +43,14 @@ def run(arm, bench, variant, subset=None):
         m = popqa.messages(qs[i], [tuple(p) for p in ret[i]["v"][variant]["passages"]])
         a, lat, fin, rc, usage = closed.ask(arm, SYS_OPEN[bench], m[1]["content"])
         return {"id": rid(i), "answer": a, "latency": lat, "finish": fin, "reasoning_chars": rc, "usage": usage}
-    with ThreadPoolExecutor(4) as ex, open(path, "a") as f:
-        for n, rec in enumerate(ex.map(job, todo)):
+    with open(path, "a") as f:
+        n = 0
+        def save(rec):
+            nonlocal n
             f.write(json.dumps(rec) + "\n"); f.flush()
             if n % 25 == 0: print(arm, bench, variant, n, "/", len(todo), flush=True)
+            n += 1
+        run_jobs(todo, job, save)
 
 def wilson(k, n, z=1.96):
     if not n: return (0.0, 0.0)
