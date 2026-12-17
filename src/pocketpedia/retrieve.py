@@ -57,12 +57,23 @@ def title_id(db, title):
     except sqlite3.OperationalError as exc:
         if "no such column" not in str(exc):
             raise
-        rows = db.execute("SELECT id, title FROM docs").fetchall()
-        exact = [doc_id for doc_id, candidate in rows if candidate == title]
-        if exact:
-            return exact[0]
-        folded = [doc_id for doc_id, candidate in rows if candidate.lower() == title.lower()]
-        return folded[0] if len(folded) == 1 else None
+        lowered = title.lower()
+        rows = db.execute(
+            "SELECT d.id, d.title FROM titles t JOIN docs d ON d.id=t.id WHERE t.title_lc=?",
+            (lowered,),
+        ).fetchall()
+        for doc_id, candidate in rows:
+            if candidate == title:
+                return doc_id
+        folded = None
+        for doc_id, candidate in db.execute("SELECT id, title FROM docs"):
+            if candidate == title:
+                return doc_id
+            if candidate.lower() == lowered:
+                if folded is not None:
+                    return None
+                folded = doc_id
+        return folded
     if row:
         return row[0]
     rows = db.execute("SELECT id FROM titles WHERE title_lc=? LIMIT 2", (title.lower(),)).fetchall()
