@@ -55,7 +55,7 @@ def parser():
     search.add_argument("-k", type=_positive, default=5)
     search.add_argument("--retrieval", choices=("v1", "v2"), default="v2")
     search.add_argument("--json", action="store_true")
-    read = sub.add_parser("read", help="read an article by case-insensitive title")
+    read = sub.add_parser("read", help="read by title (exact case resolves ambiguous matches)")
     read.add_argument("title")
     read.add_argument(
         "--max-chars", type=_positive, help="limit text length (default: full article)"

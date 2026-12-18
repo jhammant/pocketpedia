@@ -16,6 +16,7 @@ from pocketpedia.retrieve import (
     Retriever,
     split_passages,
     title_hit,
+    title_id,
     variant_params,
 )
 
@@ -59,6 +60,17 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(self.r.search("Who directed Pixels?", 1, "v1"), result[:1])
         self.assertEqual(self.emb.calls, [])
 
+    def test_retrieval_reports_last_search_without_forcing_fallback(self):
+        question = "Who directed Pixels?"
+
+        self.r.search(question, retrieval="v1")
+        first = self.r.retrieval
+        self.r.search(question, retrieval="v2")
+
+        self.assertEqual(first, "v1")
+        self.assertEqual(self.r.retrieval, "v2")
+        self.assertTrue(self.emb.calls)
+
     def test_no_results_and_stopwords(self):
         self.assertEqual(self.r.search("zzzxxyy", retrieval="v1"), [])
         self.assertEqual(self.r.search("who is the", retrieval="v1"), [])
@@ -100,8 +112,28 @@ class RetrievalTests(unittest.TestCase):
                 result = r.search("ALGOL programming language", retrieval="v1")
                 self.assertEqual(result[0][0], "ALGOL")
 
+    def test_legacy_misses_and_case_checks_skip_unrelated_docs(self):
+        db = self.r.db
+        visited = []
+        db.create_function("observe", 1, lambda title: visited.append(title) or title)
+        db.executescript("""
+            CREATE TEMP TABLE titles(title_lc TEXT PRIMARY KEY, id INTEGER) WITHOUT ROWID;
+            INSERT OR IGNORE INTO titles SELECT title_lc, id FROM main.titles;
+            CREATE TEMP VIEW docs AS SELECT id, observe(title) AS title FROM main.docs;
+        """)
+
+        missing = title_id(db, "missing title")
+        self.assertEqual(visited, [])
+        hit = title_id(db, "mIRA vALE")
+
+        self.assertIsNone(missing)
+        self.assertEqual(hit, 8)
+        self.assertEqual(set(visited), {"Mira Vale"})
+
     def test_legacy_index_resolves_retained_case_collision(self):
+        variants = ["KinK", "KINK", "Kink", "KiNK"]
         articles = [(1, "ALGOL", "A language."), (2, "Algol", "A star.")]
+        articles.extend((i, title, title) for i, title in enumerate(variants, 3))
         with tempfile.TemporaryDirectory() as temp:
             index = Path(temp) / "index"
             with contextlib.redirect_stderr(io.StringIO()):
@@ -116,6 +148,10 @@ class RetrievalTests(unittest.TestCase):
                 self.assertEqual(r.read("ALGOL")["text"], "A language.")
                 self.assertEqual(r.read("Algol")["text"], "A star.")
                 self.assertIsNone(r.lookup("algol"))
+                for title in variants:
+                    with self.subTest(title=title):
+                        self.assertEqual(r.read(title)["text"], title)
+                self.assertIsNone(r.lookup("kink"))
 
     def test_passage_window_keeps_boundary_paragraph_words(self):
         first = " ".join(f"lead{i}" for i in range(7990))

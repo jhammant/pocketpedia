@@ -51,29 +51,40 @@ def bm25(db, question, k):
     ]
 
 
+def _legacy_title_id(db, title):
+    # Legacy titles retain just one article per lowercase key.
+    lowered = title.lower()
+    row = db.execute(
+        "SELECT d.id, d.title FROM titles t JOIN docs d ON d.id=t.id WHERE t.title_lc=?",
+        (lowered,),
+    ).fetchone()
+    if row is None:
+        return None
+    if row[1] == title:
+        return row[0]
+
+    # FTS still indexes every title. Quote the entire phrase and check the
+    # original spelling because FTS also matches stems and unaccented forms.
+    phrase = 'title : ^"' + title.replace('"', '""') + '"'
+    match = row[0]
+    for doc_id, candidate in db.execute(
+        "SELECT d.id, d.title FROM fts JOIN docs d ON d.id=fts.rowid WHERE fts MATCH ?",
+        (phrase,),
+    ):
+        if candidate == title:
+            return doc_id
+        if doc_id != row[0] and candidate.lower() == lowered:
+            match = None  # An exact match can still occur later.
+    return match
+
+
 def title_id(db, title):
     try:
         row = db.execute("SELECT id FROM titles WHERE title=?", (title,)).fetchone()
     except sqlite3.OperationalError as exc:
         if "no such column" not in str(exc):
             raise
-        lowered = title.lower()
-        rows = db.execute(
-            "SELECT d.id, d.title FROM titles t JOIN docs d ON d.id=t.id WHERE t.title_lc=?",
-            (lowered,),
-        ).fetchall()
-        for doc_id, candidate in rows:
-            if candidate == title:
-                return doc_id
-        folded = None
-        for doc_id, candidate in db.execute("SELECT id, title FROM docs"):
-            if candidate == title:
-                return doc_id
-            if candidate.lower() == lowered:
-                if folded is not None:
-                    return None
-                folded = doc_id
-        return folded
+        return _legacy_title_id(db, title)
     if row:
         return row[0]
     rows = db.execute("SELECT id FROM titles WHERE title_lc=? LIMIT 2", (title.lower(),)).fetchall()
@@ -341,10 +352,11 @@ class Retriever:
         self._emb_path = emb_path if emb_path is not None else index_dir.parent / "embcache.sqlite"
         self._embed_url, self._embed_model = embed_url, embed_model
         self._fallback = False
+        self._retrieval = "v2"
 
     @property
     def retrieval(self):
-        return "v1" if self._fallback else "v2"
+        return self._retrieval
 
     @property
     def emb(self):
@@ -411,7 +423,7 @@ class Retriever:
         hit = title_hit(self.db, question)
         if retrieval == "v2" and not self._fallback:
             try:
-                return self.retrieve(question, variant_params("v2"), hit, k)
+                passages = self.retrieve(question, variant_params("v2"), hit, k)
             except (EmbeddingError, OSError, HTTPException) as exc:
                 print(
                     f"Warning: v2 embeddings unavailable ({type(exc).__name__}); "
@@ -419,7 +431,12 @@ class Retriever:
                     file=sys.stderr,
                 )
                 self._fallback = True
-        return self.retrieve(question, variant_params("v1"), hit, k)
+            else:
+                self._retrieval = "v2"
+                return passages
+        passages = self.retrieve(question, variant_params("v1"), hit, k)
+        self._retrieval = "v1"
+        return passages
 
     def retrieve(self, question, P, hit, k=K):
         P = {**PASSAGE, **P} if P["kind"] == "passage" else P

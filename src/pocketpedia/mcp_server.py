@@ -7,6 +7,10 @@ from . import __version__
 from .retrieve import Retriever
 
 PROTOCOL_VERSION = "2025-06-18"
+TITLE_MATCHING = (
+    "Exact case wins. An ambiguous case-insensitive match returns no article. "
+    "Use the exact spelling from wikipedia_search."
+)
 TOOLS = [
     {
         "name": "wikipedia_search",
@@ -30,7 +34,7 @@ TOOLS = [
         "name": "wikipedia_read",
         "description": (
             "Read a Wikipedia article to verify an entity's facts, quotes, dates or numbers "
-            "in context. Use a title returned by search or lookup. Titles are case-insensitive. "
+            f"in context. {TITLE_MATCHING} "
             "Page through long articles using next_offset; offsets count Unicode characters."
         ),
         "inputSchema": {
@@ -47,9 +51,8 @@ TOOLS = [
     {
         "name": "wikipedia_lookup",
         "description": (
-            "Check whether an exact Wikipedia title exists (case-insensitive), and return its "
-            "canonical title and lead. Use when the entity's title is already known; use search "
-            "to resolve ambiguous names before checking facts, dates, numbers or quotes."
+            "Check whether a Wikipedia title exists and return its canonical title and lead. "
+            f"{TITLE_MATCHING}"
         ),
         "inputSchema": {
             "type": "object",

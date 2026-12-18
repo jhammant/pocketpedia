@@ -239,6 +239,11 @@ class MCPTests(unittest.TestCase):
                 {t["name"] for t in replies[1]["result"]["tools"]},
                 {"wikipedia_search", "wikipedia_read", "wikipedia_lookup"},
             )
+            for tool in replies[1]["result"]["tools"]:
+                if tool["name"] in ("wikipedia_read", "wikipedia_lookup"):
+                    with self.subTest(tool=tool["name"]):
+                        self.assertIn("Exact case", tool["description"])
+                        self.assertIn("ambiguous", tool["description"])
             search = replies[2]["result"]
             self.assertFalse(search["isError"])
             self.assertEqual(len(search["structuredContent"]["passages"]), 2)
