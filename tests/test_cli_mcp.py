@@ -1,4 +1,5 @@
 import contextlib
+import hashlib
 import io
 import json
 import os
@@ -11,9 +12,10 @@ import unittest
 from unittest.mock import patch
 
 from fixtures import ARTICLES
-from pocketpedia.build import build_articles
+from pocketpedia.build import CORPUS, build_articles
 from pocketpedia.cli import main
 from pocketpedia.config import data_dir, embed_url
+from pocketpedia.download import SHARD_MANIFEST
 from pocketpedia.mcp_server import Server, serve
 from pocketpedia.retrieve import EmbeddingError
 
@@ -84,6 +86,21 @@ class CLITests(unittest.TestCase):
                 code, stdout, stderr = self.run_cli("doctor", "--data-dir", temp)
             self.assertEqual(code, 1, stderr)
             self.assertIn("Corpus: UNKNOWN", stdout)
+
+    def test_doctor_rejects_unverified_shard_names(self):
+        with tempfile.TemporaryDirectory() as temp:
+            home = Path(temp)
+            with contextlib.redirect_stderr(io.StringIO()):
+                stats = build_articles(ARTICLES, home / "index")
+            stats["corpus"] = {"kind": CORPUS, "partial": False, "shards": list(SHARD_MANIFEST)}
+            (home / "index/build_stats.json").write_text(json.dumps(stats))
+
+            with patch("pocketpedia.cli.request_embeddings", side_effect=EmbeddingError("offline")):
+                code, stdout, stderr = self.run_cli("doctor", "--data-dir", temp)
+
+            self.assertEqual(code, 1, stderr)
+            self.assertIn("Corpus: UNKNOWN", stdout)
+            self.assertNotIn("Corpus: complete", stdout)
 
     def test_missing_index_is_actionable(self):
         code, stdout, stderr = self.run_cli(
@@ -166,6 +183,61 @@ class CLITests(unittest.TestCase):
             )
             self.assertEqual(code, 0, stderr)
             self.assertIn("[1] Pixels", output)
+
+    def test_standard_build_rejects_41_tiny_shards_with_correct_names(self):
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            self.skipTest("optional build extra is not installed")
+        with tempfile.TemporaryDirectory() as temp:
+            source = Path(temp) / "wikipedia"
+            source.mkdir()
+            for i, name in enumerate(SHARD_MANIFEST, 1):
+                table = pa.table({"id": [i], "title": [f"Title {i}"], "text": ["Tiny"]})
+                pq.write_table(table, source / name)
+
+            code, _, stderr = self.run_cli("build", "--data-dir", temp)
+
+            self.assertEqual(code, 1)
+            self.assertIn("Incomplete shard", stderr)
+            self.assertFalse((Path(temp) / "index").exists())
+
+    def test_standard_build_checks_hash_and_records_verified_manifest(self):
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            self.skipTest("optional build extra is not installed")
+        with (
+            tempfile.TemporaryDirectory() as temp,
+            patch.dict(SHARD_MANIFEST, clear=True),
+            patch("pocketpedia.cli.request_embeddings", side_effect=EmbeddingError("offline")),
+        ):
+            source = Path(temp) / "wikipedia"
+            source.mkdir()
+            shard = source / "fixture.parquet"
+            pq.write_table(pa.table({"id": [1], "title": ["Title"], "text": ["Tiny"]}), shard)
+            SHARD_MANIFEST[shard.name] = {"size": shard.stat().st_size, "sha256": "0" * 64}
+
+            code, _, stderr = self.run_cli("build", "--data-dir", temp)
+
+            self.assertEqual(code, 1)
+            self.assertIn("Checksum mismatch", stderr)
+            self.assertFalse((Path(temp) / "index").exists())
+
+            SHARD_MANIFEST[shard.name]["sha256"] = hashlib.sha256(shard.read_bytes()).hexdigest()
+            code, _, stderr = self.run_cli("build", "--data-dir", temp)
+            self.assertEqual(code, 0, stderr)
+            shard.unlink()  # doctor should only need the recorded verification.
+            code, output, stderr = self.run_cli("doctor", "--data-dir", temp)
+            self.assertEqual(code, 0, stderr)
+            self.assertIn("Corpus: complete", output)
+
+            SHARD_MANIFEST[shard.name]["sha256"] = "0" * 64
+            code, output, stderr = self.run_cli("doctor", "--data-dir", temp)
+            self.assertEqual(code, 1, stderr)
+            self.assertIn("Corpus: UNKNOWN", output)
 
 
 class MCPTests(unittest.TestCase):

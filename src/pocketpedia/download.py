@@ -20,17 +20,24 @@ SHARDS = len(SHARD_MANIFEST)
 CHUNK = 1024 * 1024
 
 
+class ShardMismatch(OSError):
+    """The file was readable but did not match the published manifest."""
+
+
 def verify_shard(path, name):
     expected = SHARD_MANIFEST[name]
     size = path.stat().st_size
     if size != expected["size"]:
-        raise OSError(f"Incomplete shard: expected {expected['size']} bytes, got {size}")
+        raise ShardMismatch(
+            f"Incomplete shard {name}: expected {expected['size']} bytes, got {size}"
+        )
     digest = hashlib.sha256()
     with path.open("rb") as source:
         while chunk := source.read(CHUNK):
             digest.update(chunk)
     if digest.hexdigest() != expected["sha256"]:
-        raise OSError(f"Checksum mismatch for {name}; remove {path} and retry")
+        hint = f"; remove {path} and retry" if path.suffix == ".part" else ""
+        raise ShardMismatch(f"Checksum mismatch for {name}{hint}")
 
 
 def download_shard(directory, number, retries=5):
@@ -39,10 +46,14 @@ def download_shard(directory, number, retries=5):
     name = f"train-{number:05d}-of-{SHARDS:05d}.parquet"
     dest = directory / name
     part = directory / (name + ".part")
-    # Only an atomically renamed .part file is considered complete.
     if dest.is_file():
-        print(f"{name}: already present", file=sys.stderr, flush=True)
-        return dest
+        try:
+            verify_shard(dest, name)
+        except ShardMismatch as exc:
+            print(f"{exc}. Downloading a replacement.", file=sys.stderr, flush=True)
+        else:
+            print(f"{name}: already present", file=sys.stderr, flush=True)
+            return dest
     for attempt in range(retries + 1):
         offset = part.stat().st_size if part.exists() else 0
         headers = {"Range": f"bytes={offset}-"} if offset else {}

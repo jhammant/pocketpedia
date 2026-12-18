@@ -45,6 +45,32 @@ class DownloadTests(unittest.TestCase):
             request.call_args.args[0].full_url.endswith("20231101.en/train-00000-of-00041.parquet")
         )
 
+    def test_download_repairs_truncated_and_corrupt_destinations(self):
+        for corrupt in (b"abc", b"abcdeX"):
+            with self.subTest(corrupt=corrupt):
+                self.dest.write_bytes(corrupt)
+
+                with patch(
+                    "pocketpedia.download.urllib.request.urlopen", return_value=response(b"abcdef")
+                ) as request:
+                    download_shard(self.directory, 0)
+
+                request.assert_called_once()
+                self.assertEqual(self.dest.read_bytes(), b"abcdef")
+                self.assertFalse(self.part.exists())
+
+    def test_failed_repair_does_not_replace_existing_file(self):
+        self.dest.write_bytes(b"abc")
+
+        with (
+            patch("pocketpedia.download.urllib.request.urlopen", return_value=response(b"abcdeX")),
+            self.assertRaisesRegex(OSError, "Checksum mismatch"),
+        ):
+            download_shard(self.directory, 0, retries=0)
+
+        self.assertEqual(self.dest.read_bytes(), b"abc")
+        self.assertEqual(self.part.read_bytes(), b"abcdeX")
+
     def test_resume_with_range(self):
         self.part.write_bytes(b"abc")
         with patch(

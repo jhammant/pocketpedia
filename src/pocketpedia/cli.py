@@ -107,6 +107,8 @@ def doctor(home, url, model):
                 SHARD_MANIFEST
             ):
                 raise ValueError("recorded shard manifest is incomplete")
+            elif corpus.get("verified_manifest") != SHARD_MANIFEST:
+                raise ValueError("shard sizes and checksums are unverified or out of date")
             else:
                 print(f"Corpus: complete ({len(SHARD_MANIFEST)} shards)")
         except (KeyError, OSError, TypeError, ValueError) as exc:

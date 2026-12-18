@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from . import _zstd as zstd
-from .download import SHARD_MANIFEST
+from .download import SHARD_MANIFEST, verify_shard
 
 LEAD_CHARS = 1500
 CORPUS = "wikipedia-20231101.en"
@@ -122,8 +122,12 @@ def build(parquet, out, max_shards=None, allow_partial=False):
 
     def batches():
         for shard in shards:
+            if not partial:
+                verify_shard(shard, shard.name)
             with pq.ParquetFile(shard) as pf:
                 for batch in pf.iter_batches(batch_size=20000, columns=["id", "title", "text"]):
                     yield shard.name, list(zip(*(column.to_pylist() for column in batch.columns)))
+        if not partial:
+            corpus["verified_manifest"] = SHARD_MANIFEST
 
     return _build(batches(), out, corpus)
