@@ -9,7 +9,7 @@ import json, os, random, sys, unicodedata
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import closed, popqa
-from runner import run_jobs
+from runner import completed_ids, run_jobs
 
 RUNS, OUT = f"{ROOT}/data/open_runs", f"{ROOT}/data/test_v2"
 SYS_OPEN = {b: s + " Use the passages if they help; if they do not contain the answer, answer from your own knowledge." for b, s in closed.SYS.items()}
@@ -31,12 +31,14 @@ def interleave(ids, per_block):
 
 def run(arm, bench, variant, subset=None):
     os.makedirs(RUNS, exist_ok=True)
-    ids, rows = bench_rows(bench); qs = {r["id"]: r["question"] for r in rows}; ret = json.load(open(retr_path(bench)))
+    ids, rows = bench_rows(bench); qs = {r["id"]: r["question"] for r in rows}
+    with open(retr_path(bench)) as source:
+        ret = json.load(source)
     if bench == "popqa": ids = interleave(closed.pick("popqa", ids, subset), 100 if subset == "half" else 200)
     else: ids = ["sq%d" % i for i in closed.pick("simpleqa", [int(i[2:]) for i in ids], subset)]
     path = f"{RUNS}/{arm.replace('/', '_')}__{variant}__{bench}.jsonl"   # ends in __<bench>.jsonl, which closed.grade looks for
     rid = lambda i: int(i[2:]) if bench == "simpleqa" else i   # run records use closed.py's ids (SimpleQA row index)
-    done = {json.loads(l)["id"] for l in open(path)} if os.path.exists(path) else set()
+    done = completed_ids(path)
     todo = [i for i in ids if rid(i) not in done]
     closed.ask(arm, closed.SYS[bench], "What is the capital of France?")  # warm-up, not timed or scored
     def job(i):
@@ -44,13 +46,9 @@ def run(arm, bench, variant, subset=None):
         a, lat, fin, rc, usage = closed.ask(arm, SYS_OPEN[bench], m[1]["content"])
         return {"id": rid(i), "answer": a, "latency": lat, "finish": fin, "reasoning_chars": rc, "usage": usage}
     with open(path, "a") as f:
-        n = 0
         def save(rec):
-            nonlocal n
             f.write(json.dumps(rec) + "\n"); f.flush()
-            if n % 25 == 0: print(arm, bench, variant, n, "/", len(todo), flush=True)
-            n += 1
-        run_jobs(todo, job, save)
+        run_jobs(todo, job, save, progress=(arm, bench, variant))
 
 def wilson(k, n, z=1.96):
     if not n: return (0.0, 0.0)

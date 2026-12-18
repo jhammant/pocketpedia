@@ -15,7 +15,7 @@ from pocketpedia.retrieve import (
 )
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-from runner import run_jobs
+from runner import completed_ids, run_jobs
 
 csv.field_size_limit(10**8)
 N_PER_Q, SEED = 60, 20260101
@@ -94,26 +94,24 @@ def chat(model, msgs):
     return clean(m.get("content")), time.time() - t0, bool(m.get("reasoning_content")), d["choices"][0]["finish_reason"]
 
 def run(rows, ids, ret_path, model, out_dir, conds):
-    ret, by_id = json.load(open(ret_path)), {r["id"]: r for r in rows}
+    with open(ret_path) as source:
+        ret = json.load(source)
+    by_id = {r["id"]: r for r in rows}
     chat(model, messages("What is the capital of France?", None))  # warm-up / JIT load, not timed or scored
     for cond in conds:
         variant, _, prompt = cond.partition("+")  # e.g. "boosted+entity"
         system = {"": SYS_OPEN, "entity": SYS_ENTITY}[prompt]
         path = f"{out_dir}/{model.replace('/', '_')}__{cond}.jsonl"
-        done = {json.loads(l)["id"] for l in open(path)} if os.path.exists(path) else set()
+        done = completed_ids(path)
         def job(i):
             ans, lat, had_reasoning, fin = chat(model, messages(by_id[i]["question"], ctx[i], system))
             return {"id": i, "answer": ans, "latency": lat, "reasoning_field": had_reasoning, "finish": fin}
         todo = [i for i in ids if i not in done]
         ctx = {i: None if cond == "closed" else [tuple(p) for p in ret[i]["v"][variant]["passages"]] for i in todo}
         with open(path, "a") as f:
-            n = 0
             def save(rec):
-                nonlocal n
                 f.write(json.dumps(rec) + "\n"); f.flush()
-                if n % 25 == 0: print(model, cond, n, "/", len(todo), flush=True)
-                n += 1
-            run_jobs(todo, job, save)
+            run_jobs(todo, job, save, progress=(model, cond))
 
 # ---------- scoring / report ----------
 def norm(s): return s.lower()
