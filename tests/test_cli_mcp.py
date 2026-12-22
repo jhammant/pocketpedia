@@ -203,6 +203,29 @@ class CLITests(unittest.TestCase):
             self.assertIn("Incomplete shard", stderr)
             self.assertFalse((Path(temp) / "index").exists())
 
+    def test_standard_build_checks_every_shard_before_reading_any(self):
+        try:
+            import pyarrow as pa
+            import pyarrow.parquet as pq
+        except ImportError:
+            self.skipTest("optional build extra is not installed")
+        with tempfile.TemporaryDirectory() as temp, patch.dict(SHARD_MANIFEST, clear=True):
+            source = Path(temp) / "wikipedia"
+            source.mkdir()
+            for i, name in enumerate(("first.parquet", "last.parquet"), 1):
+                shard = source / name
+                pq.write_table(pa.table({"id": [i], "title": ["T"], "text": ["x"]}), shard)
+                digest = hashlib.sha256(shard.read_bytes()).hexdigest()
+                SHARD_MANIFEST[name] = {"size": shard.stat().st_size, "sha256": digest}
+            SHARD_MANIFEST["last.parquet"]["sha256"] = "0" * 64
+
+            with patch("pyarrow.parquet.ParquetFile") as opened:
+                code, _, stderr = self.run_cli("build", "--data-dir", temp)
+
+            self.assertEqual(code, 1)
+            self.assertIn("Checksum mismatch for last.parquet; run pocketpedia download", stderr)
+            opened.assert_not_called()
+
     def test_standard_build_checks_hash_and_records_verified_manifest(self):
         try:
             import pyarrow as pa

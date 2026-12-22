@@ -9,7 +9,7 @@ import tempfile
 import time
 
 from . import _zstd as zstd
-from .download import SHARD_MANIFEST, verify_shard
+from .download import SHARD_MANIFEST, ShardMismatch, verify_shard
 
 LEAD_CHARS = 1500
 CORPUS = "wikipedia-20231101.en"
@@ -121,13 +121,18 @@ def build(parquet, out, max_shards=None, allow_partial=False):
     corpus = {"kind": CORPUS, "partial": partial, "shards": [shard.name for shard in shards]}
 
     def batches():
+        if not partial:
+            # Check everything first: a damaged last shard should not waste the whole build.
+            print(f"Verifying {len(shards)} shards", file=sys.stderr, flush=True)
+            for shard in shards:
+                try:
+                    verify_shard(shard, shard.name)
+                except ShardMismatch as exc:
+                    raise ShardMismatch(f"{exc}; run pocketpedia download to replace it") from exc
+            corpus["verified_manifest"] = SHARD_MANIFEST
         for shard in shards:
-            if not partial:
-                verify_shard(shard, shard.name)
             with pq.ParquetFile(shard) as pf:
                 for batch in pf.iter_batches(batch_size=20000, columns=["id", "title", "text"]):
                     yield shard.name, list(zip(*(column.to_pylist() for column in batch.columns)))
-        if not partial:
-            corpus["verified_manifest"] = SHARD_MANIFEST
 
     return _build(batches(), out, corpus)
