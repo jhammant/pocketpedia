@@ -11,12 +11,13 @@ from unittest.mock import patch
 from fixtures import ARTICLES, FakeEmbedder
 from pocketpedia.build import build_articles, lead
 from pocketpedia.retrieve import (
+    AmbiguousTitle,
     Embedder,
     EmbeddingError,
     Retriever,
     split_passages,
     title_hit,
-    title_id,
+    title_ids,
     variant_params,
 )
 
@@ -106,11 +107,24 @@ class RetrievalTests(unittest.TestCase):
                 self.assertEqual(r.read("ALGOL")["text"], articles[0][2])
                 self.assertEqual(r.read("Algol")["text"], articles[1][2])
                 self.assertEqual(r.lookup("ALGOL")["title"], "ALGOL")
-                self.assertIsNone(r.lookup("algol"))
-                with self.assertRaisesRegex(LookupError, "Article not found"):
-                    r.read("algol")
+                for ambiguous in (r.lookup, r.read):
+                    with self.assertRaisesRegex(AmbiguousTitle, "Use one of: ALGOL, Algol"):
+                        ambiguous("algol")
                 result = r.search("ALGOL programming language", retrieval="v1")
                 self.assertEqual(result[0][0], "ALGOL")
+
+    def test_lowercase_question_keeps_the_boost_for_case_colliding_titles(self):
+        articles = [
+            (1, "SILK", "SILK is a codec."),
+            (2, "Silk", "Silk is a fibre."),
+            (3, "Weaving", "Weaving makes cloth."),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_articles(articles, Path(temp) / "index")
+            with Retriever(Path(temp) / "index", embedder=self.emb) as r:
+                self.assertEqual(title_hit(r.db, "who makes silk weaving"), 1)
+                self.assertEqual(title_hit(r.db, "Who makes Silk weaving"), 2)
 
     def test_legacy_misses_and_case_checks_skip_unrelated_docs(self):
         db = self.r.db
@@ -122,12 +136,12 @@ class RetrievalTests(unittest.TestCase):
             CREATE TEMP VIEW docs AS SELECT id, observe(title) AS title FROM main.docs;
         """)
 
-        missing = title_id(db, "missing title")
+        missing = title_ids(db, "missing title")
         self.assertEqual(visited, [])
-        hit = title_id(db, "mIRA vALE")
+        hits = title_ids(db, "mIRA vALE")
 
-        self.assertIsNone(missing)
-        self.assertEqual(hit, 8)
+        self.assertEqual(missing, [])
+        self.assertEqual(hits, [8])
         self.assertEqual(set(visited), {"Mira Vale"})
 
     def test_legacy_index_resolves_retained_case_collision(self):
@@ -147,11 +161,15 @@ class RetrievalTests(unittest.TestCase):
             with Retriever(index, embedder=self.emb) as r:
                 self.assertEqual(r.read("ALGOL")["text"], "A language.")
                 self.assertEqual(r.read("Algol")["text"], "A star.")
-                self.assertIsNone(r.lookup("algol"))
+                with self.assertRaisesRegex(AmbiguousTitle, "Use one of: ALGOL, Algol"):
+                    r.lookup("algol")
+                self.assertEqual(title_hit(r.db, "who invented algol"), 1)
+                self.assertEqual(title_hit(r.db, "Who named Algol"), 2)
                 for title in variants:
                     with self.subTest(title=title):
                         self.assertEqual(r.read(title)["text"], title)
-                self.assertIsNone(r.lookup("kink"))
+                with self.assertRaisesRegex(AmbiguousTitle, "KINK, KiNK, KinK, Kink"):
+                    r.lookup("kink")
 
     def test_passage_window_keeps_boundary_paragraph_words(self):
         first = " ".join(f"lead{i}" for i in range(7990))

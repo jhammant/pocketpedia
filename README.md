@@ -123,7 +123,8 @@ The stdlib server uses newline-delimited JSON-RPC over stdio, protocol version
 - `wikipedia_read(title, max_chars=20000, offset=0)`: full-text paging, with
   `total_chars` and `next_offset`. Offsets count characters; `null` means the end.
 - `wikipedia_lookup(title)`: existence, canonical title and lead. Exact case wins; a
-  case-insensitive title resolves only when it identifies one article.
+  case-insensitive title resolves only when it identifies one article. If several
+  match (`algol` for "ALGOL" and "Algol"), read and lookup return an error listing them.
 
 Claude Code setup (activate the environment containing `pocketpedia` first):
 

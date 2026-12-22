@@ -51,7 +51,7 @@ def bm25(db, question, k):
     ]
 
 
-def _legacy_title_id(db, title):
+def _legacy_title_ids(db, title):
     # Legacy titles retain just one article per lowercase key.
     lowered = title.lower()
     row = db.execute(
@@ -59,40 +59,47 @@ def _legacy_title_id(db, title):
         (lowered,),
     ).fetchone()
     if row is None:
-        return None
+        return []
     if row[1] == title:
-        return row[0]
+        return [row[0]]
 
     # FTS still indexes every title. Quote the entire phrase and check the
     # original spelling because FTS also matches stems and unaccented forms.
     phrase = 'title : ^"' + title.replace('"', '""') + '"'
-    match = row[0]
+    matches = [row[0]]
     for doc_id, candidate in db.execute(
         "SELECT d.id, d.title FROM fts JOIN docs d ON d.id=fts.rowid WHERE fts MATCH ?",
         (phrase,),
     ):
         if candidate == title:
-            return doc_id
+            return [doc_id]
         if doc_id != row[0] and candidate.lower() == lowered:
-            match = None  # An exact match can still occur later.
-    return match
+            matches.append(doc_id)  # An exact match can still occur later.
+    return matches
 
 
-def title_id(db, title):
+def title_ids(db, title):
+    """The article with exactly this title, otherwise every article differing only by case."""
     try:
         row = db.execute("SELECT id FROM titles WHERE title=?", (title,)).fetchone()
     except sqlite3.OperationalError as exc:
         if "no such column" not in str(exc):
             raise
-        return _legacy_title_id(db, title)
+        return _legacy_title_ids(db, title)
     if row:
-        return row[0]
-    rows = db.execute("SELECT id FROM titles WHERE title_lc=? LIMIT 2", (title.lower(),)).fetchall()
-    return rows[0][0] if len(rows) == 1 else None
+        return [row[0]]
+    return [
+        r[0]
+        for r in db.execute("SELECT id FROM titles WHERE title_lc=? ORDER BY id", (title.lower(),))
+    ]
 
 
 def title_hit(db, question):
-    """Resolve the longest title span, preferring exact case and rejecting ambiguous case folds."""
+    """Longest question span that is an article title, preferring exact case.
+
+    A span matching several titles by case alone still boosts the first of them. Skipping it
+    would drop the boost, or give it to a shorter, unrelated span, for lowercase questions.
+    """
     w = [x.strip('.,?!:;"()') for x in re.sub(r"['\u2019]s\b", "", question).split()]
     w = [x for x in w if x]
     for n in range(min(8, len(w)), 0, -1):
@@ -100,9 +107,8 @@ def title_hit(db, question):
             span = w[i : i + n]
             if all(x.lower() in STOP for x in span):
                 continue
-            hit = title_id(db, " ".join(span))
-            if hit is not None:
-                return hit
+            if hits := title_ids(db, " ".join(span)):
+                return hits[0]
     return None
 
 
@@ -260,6 +266,10 @@ def request_embeddings(texts, url, model, timeout=30):
         raise EmbeddingError(f"embeddings unavailable ({type(exc).__name__})") from exc
 
 
+class AmbiguousTitle(LookupError):
+    """Several articles differ from the requested title only by case."""
+
+
 class Embedder:
     """OpenAI-compatible embeddings, normalised and cached as float32 in SQLite."""
 
@@ -385,7 +395,11 @@ class Retriever:
 
     def _title_id(self, title):
         nonempty_text(title, "title")
-        return title_id(self.db, title)
+        ids = title_ids(self.db, title)
+        if len(ids) > 1:
+            names = ", ".join(sorted(self.title(i) for i in ids))
+            raise AmbiguousTitle(f"Several articles match {title!r}. Use one of: {names}")
+        return ids[0] if ids else None
 
     def lookup(self, title):
         doc_id = self._title_id(title)

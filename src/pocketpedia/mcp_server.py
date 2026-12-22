@@ -8,8 +8,8 @@ from .retrieve import Retriever
 
 PROTOCOL_VERSION = "2025-06-18"
 TITLE_MATCHING = (
-    "Exact case wins. An ambiguous case-insensitive match returns no article. "
-    "Use the exact spelling from wikipedia_search."
+    "Exact case wins. If the title is ambiguous because several articles differ only by "
+    "case, the error lists their exact spellings."
 )
 TOOLS = [
     {
