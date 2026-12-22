@@ -51,8 +51,55 @@ def bm25(db, question, k):
     ]
 
 
+def _legacy_title_ids(db, title):
+    # Legacy titles retain just one article per lowercase key.
+    lowered = title.lower()
+    row = db.execute(
+        "SELECT d.id, d.title FROM titles t JOIN docs d ON d.id=t.id WHERE t.title_lc=?",
+        (lowered,),
+    ).fetchone()
+    if row is None:
+        return []
+    if row[1] == title:
+        return [row[0]]
+
+    # FTS still indexes every title. Quote the entire phrase and check the
+    # original spelling because FTS also matches stems and unaccented forms.
+    phrase = 'title : ^"' + title.replace('"', '""') + '"'
+    matches = [row[0]]
+    for doc_id, candidate in db.execute(
+        "SELECT d.id, d.title FROM fts JOIN docs d ON d.id=fts.rowid WHERE fts MATCH ?",
+        (phrase,),
+    ):
+        if candidate == title:
+            return [doc_id]
+        if doc_id != row[0] and candidate.lower() == lowered:
+            matches.append(doc_id)  # An exact match can still occur later.
+    return matches
+
+
+def title_ids(db, title):
+    """The article with exactly this title, otherwise every article differing only by case."""
+    try:
+        row = db.execute("SELECT id FROM titles WHERE title=?", (title,)).fetchone()
+    except sqlite3.OperationalError as exc:
+        if "no such column" not in str(exc):
+            raise
+        return _legacy_title_ids(db, title)
+    if row:
+        return [row[0]]
+    return [
+        r[0]
+        for r in db.execute("SELECT id FROM titles WHERE title_lc=? ORDER BY id", (title.lower(),))
+    ]
+
+
 def title_hit(db, question):
-    """Longest contiguous word span of the question that exactly equals an article title (lowercased)."""
+    """Longest question span that is an article title, preferring exact case.
+
+    A span matching several titles by case alone still boosts the first of them. Skipping it
+    would drop the boost, or give it to a shorter, unrelated span, for lowercase questions.
+    """
     w = [x.strip('.,?!:;"()') for x in re.sub(r"['\u2019]s\b", "", question).split()]
     w = [x for x in w if x]
     for n in range(min(8, len(w)), 0, -1):
@@ -60,11 +107,8 @@ def title_hit(db, question):
             span = w[i : i + n]
             if all(x.lower() in STOP for x in span):
                 continue
-            r = db.execute(
-                "SELECT id FROM titles WHERE title_lc=?", (" ".join(span).lower(),)
-            ).fetchone()
-            if r:
-                return r[0]
+            if hits := title_ids(db, " ".join(span)):
+                return hits[0]
     return None
 
 
@@ -128,9 +172,14 @@ def split_passages(text, lo, hi, max_words):
         w = para.split()
         if not w:
             continue
-        seen += len(w)
-        if seen > max_words:
+        remaining = max_words - seen
+        if remaining <= 0:
             break
+        truncated = len(w) > remaining
+        if truncated:
+            w = w[:remaining]
+            para = " ".join(w)
+        seen += len(w)
         if len(w) > hi:
             flush()
             out += [" ".join(w[j : j + win]) for j in range(0, len(w), win)]
@@ -141,6 +190,8 @@ def split_passages(text, lo, hi, max_words):
             n += len(w)
             if n >= lo:
                 flush()
+        if truncated:
+            break
     flush()
     return out
 
@@ -213,6 +264,10 @@ def request_embeddings(texts, url, model, timeout=30):
         return vectors
     except (OSError, HTTPException, ValueError, KeyError, TypeError) as exc:
         raise EmbeddingError(f"embeddings unavailable ({type(exc).__name__})") from exc
+
+
+class AmbiguousTitle(LookupError):
+    """Several articles differ from the requested title only by case."""
 
 
 class Embedder:
@@ -307,6 +362,11 @@ class Retriever:
         self._emb_path = emb_path if emb_path is not None else index_dir.parent / "embcache.sqlite"
         self._embed_url, self._embed_model = embed_url, embed_model
         self._fallback = False
+        self._retrieval = "v2"
+
+    @property
+    def retrieval(self):
+        return self._retrieval
 
     @property
     def emb(self):
@@ -335,8 +395,11 @@ class Retriever:
 
     def _title_id(self, title):
         nonempty_text(title, "title")
-        row = self.db.execute("SELECT id FROM titles WHERE title_lc=?", (title.lower(),)).fetchone()
-        return row[0] if row else None
+        ids = title_ids(self.db, title)
+        if len(ids) > 1:
+            names = ", ".join(sorted(self.title(i) for i in ids))
+            raise AmbiguousTitle(f"Several articles match {title!r}. Use one of: {names}")
+        return ids[0] if ids else None
 
     def lookup(self, title):
         doc_id = self._title_id(title)
@@ -374,7 +437,7 @@ class Retriever:
         hit = title_hit(self.db, question)
         if retrieval == "v2" and not self._fallback:
             try:
-                return self.retrieve(question, variant_params("v2"), hit, k)
+                passages = self.retrieve(question, variant_params("v2"), hit, k)
             except (EmbeddingError, OSError, HTTPException) as exc:
                 print(
                     f"Warning: v2 embeddings unavailable ({type(exc).__name__}); "
@@ -382,7 +445,12 @@ class Retriever:
                     file=sys.stderr,
                 )
                 self._fallback = True
-        return self.retrieve(question, variant_params("v1"), hit, k)
+            else:
+                self._retrieval = "v2"
+                return passages
+        passages = self.retrieve(question, variant_params("v1"), hit, k)
+        self._retrieval = "v1"
+        return passages
 
     def retrieve(self, question, P, hit, k=K):
         P = {**PASSAGE, **P} if P["kind"] == "passage" else P

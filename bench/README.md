@@ -63,6 +63,11 @@ uv run --isolated --with matplotlib python -I scripts/chart.py data/test_v2/repo
 ```
 `retrieve` and `run` resume from what is already on disk, so they are safe to interrupt. The spike's original files in `data/runs/` and `data/popqa_retrieval.json` use the older retrieval-file format (before the variants were stored side by side) and are not read by the current `popqa.py`.
 
+If a request, save or progress report fails during a run or grading, queued
+requests are cancelled. The runner waits for active calls and tries to save
+each successful response once before raising the original error. Check any
+reported write failures before resuming. A failed write may already be on disk.
+
 ## Layout
 - `scripts/download.sh`: resumable shard download, 3 in parallel.
 - `scripts/build_index.py`: compatibility entry point into the package builder; SQLite `index.sqlite` (`docs`, `titles`, contentless FTS5 `fts`) and `fulltext.sqlite` (zstd).

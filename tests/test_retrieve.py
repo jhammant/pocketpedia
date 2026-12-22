@@ -10,7 +10,16 @@ from unittest.mock import patch
 
 from fixtures import ARTICLES, FakeEmbedder
 from pocketpedia.build import build_articles, lead
-from pocketpedia.retrieve import Embedder, EmbeddingError, Retriever, title_hit, variant_params
+from pocketpedia.retrieve import (
+    AmbiguousTitle,
+    Embedder,
+    EmbeddingError,
+    Retriever,
+    split_passages,
+    title_hit,
+    title_ids,
+    variant_params,
+)
 
 
 class RetrievalTests(unittest.TestCase):
@@ -52,6 +61,17 @@ class RetrievalTests(unittest.TestCase):
         self.assertEqual(self.r.search("Who directed Pixels?", 1, "v1"), result[:1])
         self.assertEqual(self.emb.calls, [])
 
+    def test_retrieval_reports_last_search_without_forcing_fallback(self):
+        question = "Who directed Pixels?"
+
+        self.r.search(question, retrieval="v1")
+        first = self.r.retrieval
+        self.r.search(question, retrieval="v2")
+
+        self.assertEqual(first, "v1")
+        self.assertEqual(self.r.retrieval, "v2")
+        self.assertTrue(self.emb.calls)
+
     def test_no_results_and_stopwords(self):
         self.assertEqual(self.r.search("zzzxxyy", retrieval="v1"), [])
         self.assertEqual(self.r.search("who is the", retrieval="v1"), [])
@@ -73,6 +93,90 @@ class RetrievalTests(unittest.TestCase):
         self.assertIsNone(self.r.lookup("Unknown"))
         with self.assertRaisesRegex(LookupError, "Article not found"):
             self.r.read("Unknown")
+
+    def test_case_colliding_titles_preserve_exact_articles(self):
+        articles = [
+            (1, "ALGOL", "ALGOL is a programming language."),
+            (2, "Algol", "Algol is a star."),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_articles(articles, Path(temp) / "index")
+            with Retriever(Path(temp) / "index", embedder=self.emb) as r:
+                self.assertEqual(r.db.execute("SELECT count(*) FROM titles").fetchone()[0], 2)
+                self.assertEqual(r.read("ALGOL")["text"], articles[0][2])
+                self.assertEqual(r.read("Algol")["text"], articles[1][2])
+                self.assertEqual(r.lookup("ALGOL")["title"], "ALGOL")
+                for ambiguous in (r.lookup, r.read):
+                    with self.assertRaisesRegex(AmbiguousTitle, "Use one of: ALGOL, Algol"):
+                        ambiguous("algol")
+                result = r.search("ALGOL programming language", retrieval="v1")
+                self.assertEqual(result[0][0], "ALGOL")
+
+    def test_lowercase_question_keeps_the_boost_for_case_colliding_titles(self):
+        articles = [
+            (1, "SILK", "SILK is a codec."),
+            (2, "Silk", "Silk is a fibre."),
+            (3, "Weaving", "Weaving makes cloth."),
+        ]
+        with tempfile.TemporaryDirectory() as temp:
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_articles(articles, Path(temp) / "index")
+            with Retriever(Path(temp) / "index", embedder=self.emb) as r:
+                self.assertEqual(title_hit(r.db, "who makes silk weaving"), 1)
+                self.assertEqual(title_hit(r.db, "Who makes Silk weaving"), 2)
+
+    def test_legacy_misses_and_case_checks_skip_unrelated_docs(self):
+        db = self.r.db
+        visited = []
+        db.create_function("observe", 1, lambda title: visited.append(title) or title)
+        db.executescript("""
+            CREATE TEMP TABLE titles(title_lc TEXT PRIMARY KEY, id INTEGER) WITHOUT ROWID;
+            INSERT OR IGNORE INTO titles SELECT title_lc, id FROM main.titles;
+            CREATE TEMP VIEW docs AS SELECT id, observe(title) AS title FROM main.docs;
+        """)
+
+        missing = title_ids(db, "missing title")
+        self.assertEqual(visited, [])
+        hits = title_ids(db, "mIRA vALE")
+
+        self.assertEqual(missing, [])
+        self.assertEqual(hits, [8])
+        self.assertEqual(set(visited), {"Mira Vale"})
+
+    def test_legacy_index_resolves_retained_case_collision(self):
+        variants = ["KinK", "KINK", "Kink", "KiNK"]
+        articles = [(1, "ALGOL", "A language."), (2, "Algol", "A star.")]
+        articles.extend((i, title, title) for i, title in enumerate(variants, 3))
+        with tempfile.TemporaryDirectory() as temp:
+            index = Path(temp) / "index"
+            with contextlib.redirect_stderr(io.StringIO()):
+                build_articles(articles, index)
+            with sqlite3.connect(index / "index.sqlite") as db:
+                db.execute("DROP TABLE titles")
+                db.execute("CREATE TABLE titles(title_lc TEXT PRIMARY KEY, id INTEGER)")
+                db.execute(
+                    "INSERT INTO titles SELECT lower(title), min(id) FROM docs GROUP BY lower(title)"
+                )
+            with Retriever(index, embedder=self.emb) as r:
+                self.assertEqual(r.read("ALGOL")["text"], "A language.")
+                self.assertEqual(r.read("Algol")["text"], "A star.")
+                with self.assertRaisesRegex(AmbiguousTitle, "Use one of: ALGOL, Algol"):
+                    r.lookup("algol")
+                self.assertEqual(title_hit(r.db, "who invented algol"), 1)
+                self.assertEqual(title_hit(r.db, "Who named Algol"), 2)
+                for title in variants:
+                    with self.subTest(title=title):
+                        self.assertEqual(r.read(title)["text"], title)
+                with self.assertRaisesRegex(AmbiguousTitle, "KINK, KiNK, KinK, Kink"):
+                    r.lookup("kink")
+
+    def test_passage_window_keeps_boundary_paragraph_words(self):
+        first = " ".join(f"lead{i}" for i in range(7990))
+        second = " ".join(f"boundary{i}" for i in range(20))
+        passages = split_passages(first + "\n" + second, 120, 200, 8000)
+        self.assertEqual(sum(len(passage.split()) for passage in passages), 8000)
+        self.assertEqual(passages[-1].split(), [f"boundary{i}" for i in range(10)])
 
     def test_v2_fake_embedding_reranks_articles_and_passages(self):
         result = self.r.search("Who directed Pixels?", retrieval="v2")

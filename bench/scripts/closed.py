@@ -4,10 +4,10 @@
   closed.py report <out_json>
 Resumable: one jsonl per arm and benchmark in data/closed_runs/, finished ids are skipped."""
 import json, os, re, subprocess, sys, time, unicodedata, urllib.request
-from concurrent.futures import ThreadPoolExecutor
 HERE = os.path.dirname(os.path.abspath(__file__)); ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 import popqa, simpleqa
+from runner import completed_ids, run_jobs
 from simpleqa_grader_template import GRADER_TEMPLATE
 
 RUNS = f"{ROOT}/data/closed_runs"
@@ -56,16 +56,16 @@ def run(arm, bench, subset=None):
     os.makedirs(RUNS, exist_ok=True)
     ids, qs, _, _ = questions(bench); ids = pick(bench, ids, subset)
     path = f"{RUNS}/{arm.replace('/', '_')}__{bench}.jsonl"
-    done = {json.loads(l)["id"] for l in open(path)} if os.path.exists(path) else set()
+    done = completed_ids(path)
     todo = [i for i in ids if i not in done]
     ask(arm, SYS[bench], "What is the capital of France?")  # warm-up, not timed or scored
     def job(i):
         a, lat, fin, rc, usage = ask(arm, SYS[bench], qs[i])
         return {"id": i, "answer": a, "latency": lat, "finish": fin, "reasoning_chars": rc, "usage": usage}
-    with ThreadPoolExecutor(4) as ex, open(path, "a") as f:
-        for n, rec in enumerate(ex.map(job, todo)):
+    with open(path, "a") as f:
+        def save(rec):
             f.write(json.dumps(rec) + "\n"); f.flush()
-            if n % 25 == 0: print(arm, bench, n, "/", len(todo), flush=True)
+        run_jobs(todo, job, save, progress=(arm, bench))
 
 # ---------- SimpleQA grading ----------
 def grade(grader):
@@ -73,8 +73,10 @@ def grade(grader):
     for fn in sorted(os.listdir(RUNS)):
         if not fn.endswith("__simpleqa.jsonl"): continue
         gpath = f"{RUNS}/{fn[:-len('.jsonl')]}.grades.jsonl"
-        done = {json.loads(l)["id"] for l in open(gpath)} if os.path.exists(gpath) else set()
-        recs = [json.loads(l) for l in open(f"{RUNS}/{fn}")]; todo = [r for r in recs if r["id"] not in done]
+        done = completed_ids(gpath)
+        with open(f"{RUNS}/{fn}") as source:
+            recs = [json.loads(line) for line in source]
+        todo = [r for r in recs if r["id"] not in done]
         def job(r):
             if (r["id"], r["answer"]) in cache: return {**cache[(r["id"], r["answer"])], "cached": True}
             prompt = GRADER_TEMPLATE.format(question=qs[r["id"]], target=rows[r["id"]]["answer"], predicted_answer=r["answer"])
@@ -85,11 +87,11 @@ def grade(grader):
                 if text: break
             m = re.search(r"(A|B|C)", text)  # the official parse; the official default for no match is C
             return {"id": r["id"], "answer": r["answer"], "grade": m.group(0) if m else "C", "unparsed": m is None, "raw": text[:200], "finish": d["choices"][0]["finish_reason"]}
-        with ThreadPoolExecutor(4) as ex, open(gpath, "a") as f:
-            for n, g in enumerate(ex.map(job, todo)):
-                cache[(g["id"], g["answer"])] = g
+        with open(gpath, "a") as f:
+            def save(g):
                 f.write(json.dumps(g) + "\n"); f.flush()
-                if n % 50 == 0: print("grade", fn, n, "/", len(todo), flush=True)
+                cache[(g["id"], g["answer"])] = g
+            run_jobs(todo, job, save, progress=("grade", fn), interval=50)
 
 # ---------- reports ----------
 def report(out):

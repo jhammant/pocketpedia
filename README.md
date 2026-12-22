@@ -57,10 +57,16 @@ machine; allow roughly **25 GB** for the download and indexes, plus room for
 caches (the benchmark directory reached about 26 GB). Build time depends on your
 CPU and disk. No Wikipedia text or index is shipped with this package.
 
-Downloads run three shards at a time. Re-running resumes `.part` files and skips
-completed shards. Use an empty download directory when switching from the old
-shell downloader, which did not distinguish partial from complete files.
-`build` refuses to overwrite an existing index; choose a new `--out` to rebuild.
+Downloads run three shards at a time. Re-running resumes `.part` files and checks
+the size and SHA-256 hash of each existing shard. A damaged shard is replaced
+only after its replacement passes both checks, and a damaged `.part` file is
+downloaded again from the start.
+
+`build` verifies all 41 standard shards against the bundled sizes and SHA-256
+hashes. Use `build --allow-partial` only for a partial or custom corpus.
+`doctor` checks the recorded manifest without needing the original Parquet
+files. Older builds with filenames alone report an unknown corpus. Choose a
+new `--out` directory to rebuild because `build` refuses to overwrite an index.
 
 Data defaults to `~/.pocketpedia`. `--data-dir` overrides `$POCKETPEDIA_HOME`,
 which overrides that default. Options work before or after the command.
@@ -112,10 +118,13 @@ does not make a healthy index fail its check.
 The stdlib server uses newline-delimited JSON-RPC over stdio, protocol version
 `2025-06-18`. Diagnostics go to stderr. It provides:
 
-- `wikipedia_search(query, k=5)`: titled passages with v2 and the warned v1 fallback.
+- `wikipedia_search(query, k=5)`: titled passages and the active `retrieval` mode;
+  the v1 fallback also includes a `warning` in structured and textual content.
 - `wikipedia_read(title, max_chars=20000, offset=0)`: full-text paging, with
   `total_chars` and `next_offset`. Offsets count characters; `null` means the end.
-- `wikipedia_lookup(title)`: existence, canonical title and lead, case-insensitively.
+- `wikipedia_lookup(title)`: existence, canonical title and lead. Exact case wins; a
+  case-insensitive title resolves only when it identifies one article. If several
+  match (`algol` for "ALGOL" and "Algol"), read and lookup return an error listing them.
 
 Claude Code setup (activate the environment containing `pocketpedia` first):
 
