@@ -36,8 +36,7 @@ def verify_shard(path, name):
         while chunk := source.read(CHUNK):
             digest.update(chunk)
     if digest.hexdigest() != expected["sha256"]:
-        hint = f"; remove {path} and retry" if path.suffix == ".part" else ""
-        raise ShardMismatch(f"Checksum mismatch for {name}{hint}")
+        raise ShardMismatch(f"Checksum mismatch for {name}")
 
 
 def download_shard(directory, number, retries=5):
@@ -54,23 +53,22 @@ def download_shard(directory, number, retries=5):
         else:
             print(f"{name}: already present", file=sys.stderr, flush=True)
             return dest
+    if part.is_file() and part.stat().st_size >= SHARD_MANIFEST[name]["size"]:
+        try:
+            verify_shard(part, name)
+        except ShardMismatch as exc:
+            # Resuming cannot repair a full-size file, so start this shard again.
+            print(f"{exc}. Discarding {part}.", file=sys.stderr, flush=True)
+            part.unlink()
+        else:
+            part.replace(dest)
+            return dest
     for attempt in range(retries + 1):
         offset = part.stat().st_size if part.exists() else 0
         headers = {"Range": f"bytes={offset}-"} if offset else {}
         req = urllib.request.Request(f"{BASE}/{name}", headers=headers)
         try:
-            try:
-                response = urllib.request.urlopen(req, timeout=60)
-            except urllib.error.HTTPError as exc:
-                total = re.fullmatch(r"bytes \*/(\d+)", exc.headers.get("Content-Range", ""))
-                if exc.code == 416 and total and offset > 0 and int(total[1]) == offset:
-                    exc.close()
-                    verify_shard(part, name)
-                    part.rename(dest)
-                    return dest
-                exc.close()
-                raise
-            with response as resp:
+            with urllib.request.urlopen(req, timeout=60) as resp:
                 if resp.status == 206:
                     span = re.fullmatch(
                         r"bytes (\d+)-(\d+)/(\d+)", resp.headers.get("Content-Range", "")
@@ -102,12 +100,26 @@ def download_shard(directory, number, retries=5):
                 if total is not None and received != total:
                     raise OSError(f"Incomplete shard: received {received} of {total} bytes")
             verify_shard(part, name)
-            part.rename(dest)
+            part.replace(dest)
             print(f"{name}: done ({received / 1e6:.1f} MB)", file=sys.stderr, flush=True)
             return dest
         except (OSError, HTTPException) as exc:
+            if isinstance(exc, urllib.error.HTTPError):
+                exc.close()
+            unusable = (
+                isinstance(exc, ShardMismatch)
+                and part.stat().st_size >= SHARD_MANIFEST[name]["size"]
+            )
+            if unusable and offset == 0:
+                # The server sent a whole file that differs from the manifest. Downloading
+                # hundreds of megabytes again straight away would give the same result.
+                raise OSError(
+                    f"Download failed for {name}: {exc}. The published file may have changed."
+                ) from exc
             if attempt == retries:
                 raise OSError(f"Download failed for {name}: {exc}") from exc
+            if unusable:
+                part.unlink()  # The earlier part was damaged; fetch the whole shard once.
             print(f"{name}: retry {attempt + 1}/{retries}", file=sys.stderr, flush=True)
             time.sleep(min(2**attempt, 30))
 

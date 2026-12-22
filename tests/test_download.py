@@ -136,13 +136,64 @@ class DownloadTests(unittest.TestCase):
                 download_shard(self.directory, 0, retries=0)
         self.assertEqual(self.part.read_bytes(), b"abc")
 
-    def test_416_can_finish_already_complete_partial(self):
+    def test_complete_partial_finishes_without_a_request(self):
         self.part.write_bytes(b"abcdef")
-        error = urllib.error.HTTPError(
-            "https://example.invalid", 416, "range", {"Content-Range": "bytes */6"}, None
-        )
-        with patch("pocketpedia.download.urllib.request.urlopen", side_effect=error):
+        with patch("pocketpedia.download.urllib.request.urlopen") as request:
             download_shard(self.directory, 0)
+        request.assert_not_called()
+        self.assertEqual(self.dest.read_bytes(), b"abcdef")
+        self.assertFalse(self.part.exists())
+
+    def test_damaged_full_size_partial_is_downloaded_again(self):
+        for damaged in (b"abcdeX", b"abcdefgh"):
+            with self.subTest(damaged=damaged):
+                self.dest.unlink(missing_ok=True)
+                self.part.write_bytes(damaged)
+                with patch(
+                    "pocketpedia.download.urllib.request.urlopen", return_value=response(b"abcdef")
+                ) as request:
+                    download_shard(self.directory, 0, retries=0)
+                self.assertIsNone(request.call_args.args[0].get_header("Range"))
+                self.assertEqual(self.dest.read_bytes(), b"abcdef")
+                self.assertFalse(self.part.exists())
+
+    def test_damaged_resumed_prefix_restarts_from_the_beginning(self):
+        self.part.write_bytes(b"Xbc")
+        responses = [
+            response(b"def", 206, {"Content-Range": "bytes 3-5/6"}),
+            response(b"abcdef"),
+        ]
+        with (
+            patch("pocketpedia.download.urllib.request.urlopen", side_effect=responses) as request,
+            patch("pocketpedia.download.time.sleep"),
+        ):
+            download_shard(self.directory, 0, retries=1)
+        self.assertIsNone(request.call_args.args[0].get_header("Range"))
+        self.assertEqual(self.dest.read_bytes(), b"abcdef")
+
+    def test_whole_file_that_differs_from_the_manifest_is_not_fetched_repeatedly(self):
+        with (
+            patch(
+                "pocketpedia.download.urllib.request.urlopen",
+                side_effect=lambda *args, **kwargs: response(b"abcdeX"),
+            ) as request,
+            patch("pocketpedia.download.time.sleep"),
+            self.assertRaisesRegex(OSError, "published file may have changed"),
+        ):
+            download_shard(self.directory, 0)
+        self.assertEqual(request.call_count, 1)
+        self.assertFalse(self.dest.exists())
+
+    def test_http_error_is_retried(self):
+        error = urllib.error.HTTPError("https://example.invalid", 503, "busy", {}, io.BytesIO())
+        with (
+            patch(
+                "pocketpedia.download.urllib.request.urlopen",
+                side_effect=[error, response(b"abcdef")],
+            ),
+            patch("pocketpedia.download.time.sleep"),
+        ):
+            download_shard(self.directory, 0, retries=1)
         self.assertEqual(self.dest.read_bytes(), b"abcdef")
 
     def test_all_41_shards_are_scheduled(self):

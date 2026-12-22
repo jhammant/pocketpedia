@@ -59,7 +59,8 @@ CPU and disk. No Wikipedia text or index is shipped with this package.
 
 Downloads run three shards at a time. Re-running resumes `.part` files and checks
 the size and SHA-256 hash of each existing shard. A damaged shard is replaced
-only after its replacement passes both checks.
+only after its replacement passes both checks, and a damaged `.part` file is
+downloaded again from the start.
 
 `build` verifies all 41 standard shards against the bundled sizes and SHA-256
 hashes. Use `build --allow-partial` only for a partial or custom corpus.
